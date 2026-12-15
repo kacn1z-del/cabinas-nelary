@@ -278,7 +278,13 @@
     .salon-airbnb { background: #DFE9F5; border-color: #5B7DB1; color: #2B4A74; }
     .salon-otro { background: #EFD6D6; border-color: #B06A60; color: var(--texto); }
     .salon-completada { background: #E6E6E6; border-color: #9A9A9A; color: var(--gris); }
-    .salon-dia:not(.salon-libre) .salon-num { text-decoration: line-through; }
+    /* Los días que ya pasaron se ven más tenues, pero conservan la reserva */
+    .salon-dia.pasado { opacity: 0.6; }
+    .cal-anio { margin-top: 30px; }
+    .cal-anio h2 { font-size: 1.1rem; margin-bottom: 10px; }
+    .cal-anio-fila { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--crema-oscuro); font-size: 0.85rem; }
+    .cal-anio-fila .cal-color { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+    .cal-anio-fila button { font-size: 0.75rem; padding: 4px 8px; }
     .cal-modal-fondo { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); z-index: 200; display: flex; align-items: center; justify-content: center; padding: 16px; }
     .cal-modal-fondo[hidden] { display: none; }
     .cal-modal-caja { position: relative; width: min(92vw, 520px); max-height: 85vh; overflow: auto; border: 1px solid var(--crema-oscuro); border-radius: 12px; background: #fff; }
@@ -946,8 +952,10 @@
         <h1>Calendario</h1>
         <div class="controles">
           <select id="cal-cabana" aria-label="Cabaña"></select>
+          <button type="button" class="btn" id="cal-sincronizar">Sincronizar reservas</button>
         </div>
       </div>
+      <p class="ayuda" id="cal-sync-mensaje"></p>
       <div class="cal-nav">
         <button type="button" class="sec" id="cal-ant" aria-label="Mes anterior">‹</button>
         <span id="cal-titulo"></span>
@@ -959,6 +967,11 @@
         <span><i class="cal-color nueva"></i>Nueva</span>
         <span><i class="cal-color airbnb"></i>Airbnb</span>
         <span><i class="cal-color otro"></i>Otro bloqueo</span>
+        <span><i class="cal-color completada"></i>Completada</span>
+      </div>
+      <div class="cal-anio">
+        <h2 id="cal-anio-titulo"></h2>
+        <div id="cal-anio-lista"></div>
       </div>
       <div id="cal-modal" class="cal-modal-fondo" hidden>
         <div class="cal-modal-caja">
@@ -1532,54 +1545,78 @@
       }
     }
 
-    // Convierte un calendario .ics en una lista de noches "AAAA-MM-DD"
+    // Texto de un campo iCal: quita los escapes (\n, \, y \;)
+    function textoIcs(valor) {
+      return valor.replace(/\\n/gi, "\n").replace(/\\([,;\\])/g, "$1");
+    }
+
+    // Convierte un calendario .ics en una lista de noches "AAAA-MM-DD".
+    // Para cada noche guarda también los datos del evento de Airbnb.
     function nochesDesdeIcs(texto) {
       const lineas = texto.replace(/\r?\n[ \t]/g, "").split(/\r?\n/);
       const noches = [];
-      const codigos = {};
-      let inicio = null;
-      let fin = null;
-      let codigo = null;
-      let dentro = false;
+      const datos = {};
+      let ev = null;
 
       lineas.forEach(function (linea) {
         if (linea === "BEGIN:VEVENT") {
-          dentro = true;
-          inicio = null;
-          fin = null;
-          codigo = null;
+          ev = { inicio: null, fin: null, codigo: null, resumen: "", descripcion: "" };
           return;
         }
         if (linea === "END:VEVENT") {
-          if (dentro && inicio && fin) {
-            for (let d = new Date(inicio + "T00:00:00Z"), F = new Date(fin + "T00:00:00Z"); d < F; d.setUTCDate(d.getUTCDate() + 1)) {
+          if (ev && ev.inicio && ev.fin) {
+            const enlace = (ev.descripcion.match(/https:\/\/\S+/) || [null])[0];
+            const tel = (ev.descripcion.match(/Last 4 Digits\)?:\s*(\d{4})/i) || [null, null])[1];
+            // "Reserved" es una reserva; "Airbnb (Not available)" es un bloqueo hecho en Airbnb
+            const reservada = /reserv/i.test(ev.resumen) || !!enlace;
+            const info = {
+              codigoExterno: reservada ? (enlace ? enlace.split("/").pop() : ev.codigo) : null,
+              tipoExterno: reservada ? "reserva" : "bloqueo",
+              entradaExterna: ev.inicio,
+              salidaExterna: ev.fin,
+              enlaceExterno: enlace,
+              telefono4: tel
+            };
+            for (let d = new Date(ev.inicio + "T00:00:00Z"), F = new Date(ev.fin + "T00:00:00Z"); d < F; d.setUTCDate(d.getUTCDate() + 1)) {
               const noche = d.toISOString().slice(0, 10);
               noches.push(noche);
-              if (codigo) codigos[noche] = codigo;
+              datos[noche] = info;
             }
           }
-          dentro = false;
+          ev = null;
           return;
         }
-        if (!dentro) return;
+        if (!ev) return;
 
         const sep = linea.indexOf(":");
         if (sep === -1) return;
         const clave = linea.slice(0, sep);
+        const valor = linea.slice(sep + 1);
         if (clave.indexOf("UID") === 0) {
-          // El UID de Airbnb trae el código de la reserva antes de la @ (ej. HMX4K2P9ZT@airbnb.com)
-          codigo = linea.slice(sep + 1).split("@")[0].trim() || null;
+          ev.codigo = valor.split("@")[0].trim() || null;
           return;
         }
-        const dig = linea.slice(sep + 1, sep + 9);
-        if (dig.length !== 8) return;
+        if (clave.indexOf("SUMMARY") === 0) { ev.resumen = textoIcs(valor); return; }
+        if (clave.indexOf("DESCRIPTION") === 0) { ev.descripcion = textoIcs(valor); return; }
+
+        const dig = valor.slice(0, 8);
+        if (!/^\d{8}$/.test(dig)) return;
         const fecha = dig.slice(0, 4) + "-" + dig.slice(4, 6) + "-" + dig.slice(6, 8);
 
-        if (clave.indexOf("DTSTART") === 0) inicio = fecha;
-        if (clave.indexOf("DTEND") === 0) fin = fecha;
+        if (clave.indexOf("DTSTART") === 0) ev.inicio = fecha;
+        if (clave.indexOf("DTEND") === 0) ev.fin = fecha;
       });
 
-      return { noches: Array.from(new Set(noches)), codigos: codigos };
+      return { noches: Array.from(new Set(noches)), datos: datos };
+    }
+
+    // Firestore acepta hasta 500 cambios por lote: se escriben en grupos de 400
+    async function escribirEnLotes(cambios) {
+      for (let i = 0; i < cambios.length; i += 400) {
+        const lote = writeBatch(db);
+        cambios.slice(i, i + 400).forEach(function (c) { c(lote); });
+        await lote.commit();
+      }
     }
 
     async function sincronizarFuente(f, enlace) {
@@ -1588,8 +1625,9 @@
 
       const leido = nochesDesdeIcs(await respuesta.text());
       const noches = leido.noches;
-      const codigos = leido.codigos;
+      const datos = leido.datos;
       const sid = "sync-" + f.clave;
+      const hoy = textoDesdeFecha(new Date());
 
       const snap = await getDocs(query(collection(db, "bloqueos"), where("cabana", "==", f.cabana)));
       const ocupadasPorOtros = new Set();
@@ -1598,7 +1636,7 @@
       snap.forEach(function (d) {
         const b = d.data();
         if (b.solicitudId === sid) {
-          anteriores.push({ ref: d.ref, fecha: b.fecha });
+          anteriores.push({ ref: d.ref, b: b });
           return;
         }
         if (b.estado === "pendiente" && estaVencido(b)) return;
@@ -1609,21 +1647,27 @@
       const nuevas = noches.filter(function (n) { return !ocupadasPorOtros.has(n); });
       const nuevasSet = new Set(nuevas);
 
-      const batch = writeBatch(db);
+      const cambios = [];
       anteriores.forEach(function (a) {
-        if (!nuevasSet.has(a.fecha)) batch.delete(a.ref);
+        if (nuevasSet.has(a.b.fecha)) return;
+        // Airbnb deja de enviar las noches que ya pasaron: las reservas pasadas se guardan
+        // como historial. Solo se borran noches futuras (cancelaciones) y bloqueos pasados.
+        const pasada = a.b.fecha < hoy;
+        if (pasada && a.b.tipoExterno !== "bloqueo") return;
+        cambios.push(function (lote) { lote.delete(a.ref); });
       });
       nuevas.forEach(function (n) {
-        batch.set(doc(db, "bloqueos", claveBloqueo(f.cabana, n)), {
-          cabana: f.cabana,
-          fecha: n,
-          estado: "reservado",
-          solicitudId: sid,
-          codigoExterno: codigos[n] || null,
-          creadoEn: serverTimestamp()
+        cambios.push(function (lote) {
+          lote.set(doc(db, "bloqueos", claveBloqueo(f.cabana, n)), Object.assign({
+            cabana: f.cabana,
+            fecha: n,
+            estado: "reservado",
+            solicitudId: sid,
+            creadoEn: serverTimestamp()
+          }, datos[n]));
         });
       });
-      await batch.commit();
+      await escribirEnLotes(cambios);
 
       return { noches: noches.length, omitidas: noches.length - nuevas.length };
     }
@@ -3140,7 +3184,11 @@
     // Clase de color y etiqueta según de dónde viene el bloqueo
     function infoBloqueo(b) {
       const sid = b.solicitudId || "";
-      if (sid.indexOf("sync-") === 0) return { clase: "airbnb", etiqueta: "Airbnb" };
+      if (sid.indexOf("sync-") === 0) {
+        return b.tipoExterno === "bloqueo"
+          ? { clase: "airbnb", etiqueta: "No disponible (Airbnb)" }
+          : { clase: "airbnb", etiqueta: "Airbnb" };
+      }
       const s = solicitudes.find(function (x) { return x.id === sid; });
       if (!s) return { clase: "otro", etiqueta: "Bloqueo" };
       if (s.estado === "confirmada" || s.estado === "completada") {
@@ -3185,7 +3233,7 @@
         const clase = mejor ? mejor.clase : "libre";
         const etiqueta = mejor ? etiquetaSalon(mejor.bloque) : "";
         html += '<button type="button" class="salon-dia salon-' + (clase === "libre" ? "libre" : clase) +
-          (texto === calDia ? " sel" : "") + (texto === hoyTexto ? " hoy" : "") +
+          (texto === calDia ? " sel" : "") + (texto === hoyTexto ? " hoy" : "") + (texto < hoyTexto ? " pasado" : "") +
           '" data-fecha="' + texto + '">' +
           '<span class="salon-num">' + dia + "</span>" +
           (etiqueta ? "<small>" + esc(etiqueta) + "</small>" : "") +
@@ -3194,7 +3242,85 @@
 
       grid.innerHTML = html;
       renderDetalleCal();
+      renderAnioCal();
     }
+
+    // Lista de todas las reservas del año que se está viendo (pasadas y futuras), con sus datos
+    function renderAnioCal() {
+      const anio = String(calMes.getFullYear());
+      document.getElementById("cal-anio-titulo").textContent = "Reservas de " + anio + " · " + calCabana;
+
+      const grupos = new Map();
+      calBloqueos.forEach(function (b) {
+        if (b.cabana !== calCabana || !b.fecha || b.fecha.slice(0, 4) !== anio) return;
+        const esSync = (b.solicitudId || "").indexOf("sync-") === 0;
+        const clave = esSync
+          ? "sync|" + (b.codigoExterno || b.entradaExterna || b.fecha)
+          : b.solicitudId;
+        if (!grupos.has(clave)) grupos.set(clave, { bloque: b, noches: [] });
+        grupos.get(clave).noches.push(b.fecha);
+      });
+
+      const filas = Array.from(grupos.values()).map(function (g) {
+        g.noches.sort();
+        return g;
+      }).sort(function (a, b) { return a.noches[0] < b.noches[0] ? -1 : 1; });
+
+      if (!filas.length) {
+        document.getElementById("cal-anio-lista").innerHTML = '<p class="vacio">No hay reservas este año en esta cabaña.</p>';
+        return;
+      }
+
+      document.getElementById("cal-anio-lista").innerHTML = filas.map(function (g) {
+        const b = g.bloque;
+        const info = infoBloqueo(b);
+        const s = solicitudes.find(function (x) { return x.id === b.solicitudId; });
+        const entrada = s ? s.entrada : (b.entradaExterna || g.noches[0]);
+        const salida = s ? s.salida : (b.salidaExterna || null);
+        let quien = info.etiqueta;
+        if (s) quien = (s.nombre || "Sin nombre") + " · " + info.etiqueta + " · " + (s.personas || "?") + " personas";
+        else if (b.codigoExterno) quien = info.etiqueta + " · " + b.codigoExterno;
+        return '<div class="cal-anio-fila">' +
+          '<i class="cal-color ' + esc(info.clase) + '"></i>' +
+          "<strong>" + esc(formatoLargo(entrada)) + (salida ? " → " + esc(formatoLargo(salida)) : "") + "</strong>" +
+          "<span>" + g.noches.length + (g.noches.length === 1 ? " noche" : " noches") + "</span>" +
+          "<span>" + esc(quien) + "</span>" +
+          '<button type="button" class="sec" data-ir-fecha="' + esc(g.noches[0]) + '">Ver</button>' +
+          "</div>";
+      }).join("");
+    }
+
+    document.getElementById("cal-anio-lista").addEventListener("click", function (e) {
+      const boton = e.target.closest("[data-ir-fecha]");
+      if (!boton) return;
+      const f = fechaDesdeTexto(boton.dataset.irFecha);
+      calMes = new Date(f.getFullYear(), f.getMonth(), 1);
+      calDia = boton.dataset.irFecha;
+      renderCalendario();
+      abrirModalCal();
+    });
+
+    // Botón del calendario: trae las reservas de Airbnb y vuelve a cargar todo
+    document.getElementById("cal-sincronizar").addEventListener("click", async function () {
+      const boton = this;
+      const msg = document.getElementById("cal-sync-mensaje");
+      boton.disabled = true;
+      msg.classList.remove("error-texto");
+      msg.textContent = "Sincronizando…";
+      try {
+        const resultados = await sincronizarGuardadas();
+        msg.textContent = resultados.length
+          ? "Sincronizado. " + resultados.join(" · ")
+          : "No hay enlaces de Airbnb guardados. Agréguelos en la pestaña de sincronización.";
+      } catch (error) {
+        console.error(error);
+        msg.textContent = "No se pudo sincronizar: " + error.message;
+        msg.classList.add("error-texto");
+      } finally {
+        await cargarCalendario();
+        boton.disabled = false;
+      }
+    });
 
     function renderDetalleCal(caja = document.getElementById("cal-detalle")) {
       if (!calDia) {
@@ -3216,11 +3342,15 @@
         vistos.add(b.solicitudId);
 
         const info = infoBloqueo(b);
-        if (info.etiqueta === "Airbnb") {
-          html += '<div class="bloque"><p><strong>Airbnb</strong></p>' +
-            (b.codigoExterno ? '<p class="fila">Código de reserva Airbnb: <strong>' + esc(b.codigoExterno) + "</strong></p>" : '<p class="fila">Código de reserva: no disponible en el calendario de Airbnb.</p>') +
-            '<p class="fila">Bloqueo sincronizado. No tiene datos del huésped.</p>' +
-            '<p><a href="https://www.airbnb.com/hosting/calendar" target="_blank" rel="noopener">Abrir calendario de Airbnb</a></p>' +
+        if ((b.solicitudId || "").indexOf("sync-") === 0) {
+          const enlaceSeguro = b.enlaceExterno && b.enlaceExterno.indexOf("https://www.airbnb.") === 0 ? b.enlaceExterno : null;
+          html += '<div class="bloque"><p><strong>' + esc(info.etiqueta) + "</strong></p>" +
+            (b.entradaExterna ? '<p class="fila">' + esc(formatoLargo(b.entradaExterna)) + " → " + esc(formatoLargo(b.salidaExterna)) + "</p>" : "") +
+            (b.codigoExterno ? '<p class="fila">Código de reserva Airbnb: <strong>' + esc(b.codigoExterno) + "</strong></p>" : "") +
+            (b.telefono4 ? '<p class="fila">Teléfono del huésped (últimos 4 dígitos): ' + esc(b.telefono4) + "</p>" : "") +
+            '<p class="fila">Airbnb no comparte el nombre del huésped en el calendario.</p>' +
+            '<p><a href="' + esc(enlaceSeguro || "https://www.airbnb.com/hosting/calendar") + '" target="_blank" rel="noopener">' +
+              (enlaceSeguro ? "Abrir la reserva en Airbnb" : "Abrir calendario de Airbnb") + "</a></p>" +
             "</div>";
           return;
         }
