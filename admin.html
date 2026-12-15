@@ -278,8 +278,9 @@
     .salon-airbnb { background: #DFE9F5; border-color: #5B7DB1; color: #2B4A74; }
     .salon-otro { background: #EFD6D6; border-color: #B06A60; color: var(--texto); }
     .salon-completada { background: #E6E6E6; border-color: #9A9A9A; color: var(--gris); }
-    /* Los días que ya pasaron se ven más tenues, pero conservan la reserva */
-    .salon-dia.pasado { opacity: 0.6; }
+    /* Los días ocupados y los que ya pasaron se tachan, pero conservan la reserva */
+    .salon-dia:not(.salon-libre) .salon-num,
+    .salon-dia.pasado .salon-num { text-decoration: line-through; }
     .cal-anio { margin-top: 30px; }
     .cal-anio h2 { font-size: 1.1rem; margin-bottom: 10px; }
     .cal-anio-fila { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid var(--crema-oscuro); font-size: 0.85rem; }
